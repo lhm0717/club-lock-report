@@ -1,0 +1,293 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>동시 신청 막기 보고서</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 32px 16px;
+      font-family: "Pretendard", "Noto Sans KR", sans-serif;
+      background: #f3f1fb;
+      color: #1f1d2b;
+      line-height: 1.7;
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+    }
+    section {
+      background: #fff;
+      border-radius: 16px;
+      padding: 20px 24px;
+      margin-bottom: 18px;
+      box-shadow: 0 6px 20px rgba(40, 20, 120, 0.06);
+    }
+    h1 { margin: 0 0 4px; }
+    h2 {
+      margin-top: 0;
+      font-size: 19px;
+      color: #6c4cf1;
+    }
+    .btn {
+      display: inline-block;
+      padding: 10px 18px;
+      border-radius: 10px;
+      background: #6c4cf1;
+      color: #fff;
+      text-decoration: none;
+      font-weight: 700;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+    th, td {
+      border: 1px solid #e4e1ef;
+      padding: 8px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: #ece7fe; }
+    pre {
+      background: #1f1d2b;
+      color: #f3f1fb;
+      padding: 14px;
+      border-radius: 10px;
+      overflow-x: auto;
+      font-size: 13px;
+    }
+    @media (max-width: 600px) {
+      section { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+
+    <section>
+      <h1>🎯 동아리 신청 : 동시 신청 막기 보고서</h1>
+      <p>작성자 : 21212 임현민</p>
+      <a class="btn" href="여기에 내 /exec 주소" target="_blank">
+        내 동아리 신청 서비스 열기
+      </a>
+    </section>
+
+    <section>
+      <h2>1. 무슨 문제가 있었나?</h2>
+      <p>
+        정원은 3명인데 여러 명이 동시에 신청하면서
+        정원 확인을 모두 통과해 실제로는 5명이 저장되는 문제가 발생했다.
+        확인과 저장 사이에 시간 차이가 있었기 때문이다.
+      </p>
+      <p>
+        <b>이 문제를 부르는 용어 :</b>
+        Race Condition(경쟁 상태), TOCTOU
+      </p>
+    </section>
+
+    <section>
+      <h2>2. 해결 아이디어</h2>
+      <p>
+        매점에서 마지막 빵을 살 때 한 사람이 재고를 확인하고
+        결제할 때까지 다른 사람은 기다리는 것처럼,
+        한 사람이 신청을 확인하고 저장하는 동안
+        다른 사람은 기다리도록 한다.
+      </p>
+      <p>
+        이를 위해 Apps Script의 LockService 기능을 사용한다.
+      </p>
+    </section>
+
+    <section>
+      <h2>3. 코드로는 이렇게</h2>
+      <pre><code>function applyClub(form) {
+  // 입력값 검사
+  const studentId = String(form.studentId || '').trim();
+  const name = String(form.name || '').trim();
+  const clubName = String(form.club || '').trim();
+
+  if (!/^\d{5}$/.test(studentId))
+    throw new Error('학번은 숫자 5자리로 입력하세요.');
+
+  if (name.length < 2 || name.length > 10)
+    throw new Error('이름은 2~10자로 입력하세요.');
+
+  // 스크립트 잠금 획득
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+
+  try {
+    // 신청 정보 읽기 및 확인
+    const club = readClubs_().find(c => c.name === clubName);
+
+    if (!club)
+      throw new Error('없는 동아리입니다.');
+
+    const applies = readApplies_();
+
+    const mine = applies.find(
+      r => r[APPLY.STUDENT_ID] === studentId
+    );
+
+    if (mine)
+      throw new Error('이미 신청한 동아리입니다.');
+
+    const count = applies.filter(
+      r => r[APPLY.CLUB] === clubName
+    ).length;
+
+    if (count >= club.capacity)
+      throw new Error('정원이 다 찼습니다.');
+
+    // 실험용 지연
+    if (SLOW_MODE) Utilities.sleep(3000);
+
+    // 저장
+    const time = Utilities.formatDate(
+      new Date(),
+      'Asia/Seoul',
+      'yyyy-MM-dd HH:mm:ss.SSS'
+    );
+
+    getSheet_(SHEET_APPLY).appendRow([
+      time, studentId, toSafe_(name), clubName
+    ]);
+
+    SpreadsheetApp.flush();
+
+    return getClubs();
+
+  } finally {
+    lock.releaseLock();
+  }
+}</code></pre>
+
+      <table>
+        <tr>
+          <th>코드</th>
+          <th>하는 일</th>
+          <th>없으면?</th>
+        </tr>
+        <tr>
+          <td>getScriptLock()</td>
+          <td>스크립트 전체에 사용할 잠금을 가져온다.</td>
+          <td>동시에 여러 요청이 실행될 수 있다.</td>
+        </tr>
+        <tr>
+          <td>waitLock(10000)</td>
+          <td>최대 10초 동안 잠금을 기다린다.</td>
+          <td>잠금을 얻지 못한 채 진행할 위험이 있다.</td>
+        </tr>
+        <tr>
+          <td>잠금 안에서 다시 읽기</td>
+          <td>최신 신청 인원과 중복 여부를 확인한다.</td>
+          <td>오래된 인원수를 기준으로 판단할 수 있다.</td>
+        </tr>
+        <tr>
+          <td>flush()</td>
+          <td>스프레드시트 변경 사항을 반영한다.</td>
+          <td>변경 사항의 반영이 늦어질 수 있다.</td>
+        </tr>
+        <tr>
+          <td>finally + releaseLock()</td>
+          <td>작업이 끝나면 잠금을 해제한다.</td>
+          <td>잠금이 풀리지 않아 다른 신청자가 기다릴 수 있다.</td>
+        </tr>
+      </table>
+    </section>
+
+    <section>
+      <h2>4. 실험 결과 : 잠금 전 vs 잠금 후</h2>
+      <table>
+        <tr>
+          <th>비교</th>
+          <th>잠금 전</th>
+          <th>잠금 후</th>
+        </tr>
+        <tr>
+          <td>저장된 인원</td>
+          <td>5명</td>
+          <td>3명</td>
+        </tr>
+        <tr>
+          <td>성공이 나온 학생 수</td>
+          <td>5명</td>
+          <td>3명</td>
+        </tr>
+        <tr>
+          <td>신청 처리 방식</td>
+          <td>동시에 처리</td>
+          <td>한 명씩 순서대로 처리</td>
+        </tr>
+        <tr>
+          <td>실패한 학생의 메시지</td>
+          <td>정원 초과 가능</td>
+          <td>정원이 다 찼다는 메시지</td>
+        </tr>
+      </table>
+      <p>
+        <b>잠금으로 얻은 것 :</b>
+        정원보다 많은 인원이 신청하는 문제를 막을 수 있었다.
+      </p>
+      <p>
+        <b>잠금으로 잃은 것 :</b>
+        한 명씩 처리하기 때문에 신청 처리 시간이 길어졌다.
+      </p>
+    </section>
+
+    <section>
+      <h2>5. 화면과 서버의 역할</h2>
+      <p>
+        화면에 보이는 남은 자리는 마지막으로 서버에서 정보를
+        가져왔을 때의 숫자이다.
+      </p>
+      <p>
+        화면의 버튼을 잠그는 busy 기능만으로는
+        F12 Console 등을 통한 직접 요청을 막을 수 없다.
+      </p>
+      <p>
+        신청에 실패하면 loadClubs()를 다시 불러와
+        최신 인원과 남은 자리를 보여준다.
+      </p>
+      <p>
+        <b>최종 결정은 서버에서 한다.</b>
+        사용자가 화면을 조작할 수 있으므로 서버에서
+        정원과 중복 신청을 최종적으로 확인해야 한다.
+      </p>
+    </section>
+
+    <section>
+      <h2>6. AI 활용 기록</h2>
+
+      <p>
+        <b>도움이 된 프롬프트 1</b><br>
+        정원이 3명인데 왜 5명이나 신청이 저장되었나요?<br>
+        <b>왜 좋았나 :</b>
+        동시 신청으로 인해 발생하는 문제의 원인을 알 수 있었다.
+      </p>
+
+      <p>
+        <b>도움이 된 프롬프트 2</b><br>
+        LockService를 사용해서 정원 초과 문제를 해결하도록
+        applyClub 코드를 수정해 줘.<br>
+        <b>왜 좋았나 :</b>
+        코드를 직접 수정하고 정원 초과를 방지하는 방법을 배웠다.
+      </p>
+
+      <p>
+        <b>AI 코드에서 고친 부분 :</b>
+        기존 코드에 LockService를 추가하고,
+        정원 확인과 중복 확인 및 저장을 잠금 안에서
+        실행하도록 변경했다.
+        또한 finally를 사용해 오류가 발생해도
+        잠금이 해제되도록 했다.
+      </p>
+    </section>
+
+  </main>
+</body>
+</html>
